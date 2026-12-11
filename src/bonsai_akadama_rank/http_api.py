@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from .bonsai_ckpt_db import (
     IdempotencyConflictError,
@@ -13,6 +13,7 @@ from .bonsai_ckpt_db import (
     RevisionNotFoundError,
 )
 from .pipeline import BonsaiRankPipeline
+from .soil_release_control.contracts import AllDustBatchRejected
 from .substrate_cand_slice import SpeciesQuerySpec, SubstrateMixCandidate
 
 ROUTE_MANIFEST: tuple[dict[str, str], ...] = (
@@ -23,6 +24,10 @@ ROUTE_MANIFEST: tuple[dict[str, str], ...] = (
     {"method": "POST", "path": "/api/v1/soil/retract", "summary": "Retract a late-recalled substrate mix lot"},
     {"method": "POST", "path": "/api/v1/soil/rollback", "summary": "Roll back revision and fence downstream state"},
     {"method": "POST", "path": "/api/v1/soil/parity", "summary": "Run six-mode batch invariance parity audit"},
+    {"method": "POST", "path": "/api/v1/soil/recover", "summary": "Concurrent resume/recovery with per-species full-batch parity and release decisions"},
+    {"method": "POST", "path": "/api/v1/soil/release/plan", "summary": "Decide which species boards publish first with rule traces"},
+    {"method": "GET", "path": "/api/v1/soil/boards", "summary": "List current published species boards and versions"},
+    {"method": "GET", "path": "/api/v1/soil/release/decisions", "summary": "List persisted release decision evidence (optional ?run_id=)"},
 )
 
 
@@ -47,7 +52,8 @@ class BonsaiApiDispatcher:
     def handle(self, method: str, raw_path: str, body: bytes = b"") -> tuple[int, dict[str, Any]]:
         """Dispatch an HTTP request and return (status_code, response_dict)."""
         verb = method.upper()
-        path = urlparse(raw_path).path.rstrip("/") or "/"
+        parsed_url = urlparse(raw_path)
+        path = parsed_url.path.rstrip("/") or "/"
 
         try:
             if verb == "GET" and path == "/healthz":
@@ -56,6 +62,12 @@ class BonsaiApiDispatcher:
                 return (200, {"routes": list(ROUTE_MANIFEST)})
             if verb == "GET" and path == "/api/v1/soil/ledger":
                 return (200, self._pipeline.ledger_snapshot())
+            if verb == "GET" and path == "/api/v1/soil/boards":
+                return (200, {"boards": [b for b in self._pipeline.db.list_published_boards()]})
+            if verb == "GET" and path == "/api/v1/soil/release/decisions":
+                run_id = parse_qs(parsed_url.query).get("run_id", [None])[0]
+                decisions = self._pipeline.db.list_release_decisions(run_id=run_id)
+                return (200, {"decisions": list(decisions), "count": len(decisions)})
             if verb == "POST" and path == "/api/v1/soil/recommend":
                 payload = self._parse_json_body(body)
                 return self._handle_recommend(payload)
@@ -68,7 +80,22 @@ class BonsaiApiDispatcher:
             if verb == "POST" and path == "/api/v1/soil/parity":
                 payload = self._parse_json_body(body)
                 return self._handle_parity(payload)
+            if verb == "POST" and path == "/api/v1/soil/recover":
+                payload = self._parse_json_body(body)
+                return self._handle_recover(payload)
+            if verb == "POST" and path == "/api/v1/soil/release/plan":
+                payload = self._parse_json_body(body)
+                return self._handle_release_plan(payload)
             return (404, {"error": "not_found", "path": path, "method": verb})
+        except AllDustBatchRejected as exc:
+            return (422, {
+                "error": type(exc).__name__,
+                "message": str(exc),
+                "species_group": exc.species_group,
+                "fines_limit_pct": exc.fines_limit,
+                "sample_count": exc.sample_count,
+                "board_retained": True,
+            })
         except (IdempotencyConflictError, OptimisticConcurrencyError) as exc:
             return (409, {"error": type(exc).__name__, "message": str(exc)})
         except RevisionNotFoundError as exc:
@@ -134,6 +161,23 @@ class BonsaiApiDispatcher:
             query=query,
             species_logits=logits,
         )
+        return (200, result)
+
+    def _handle_recover(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        if not isinstance(payload, dict) or not payload.get("chunks"):
+            raise ValueError("recover payload must contain a non-empty 'chunks' list")
+        verify_parity = bool(payload.get("verify_parity", True))
+        result = self._pipeline.run_recovery(payload, verify_parity=verify_parity)
+        # The run was processed and evidence was recorded; partial species failures are
+        # carried in the report body (status == "PARTIAL", per-species error/parity diffs).
+        return (200, result)
+
+    def _handle_release_plan(self, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        raw_states = payload.get("species_states")
+        if not isinstance(raw_states, list) or not raw_states:
+            raise ValueError("release/plan payload must contain a non-empty 'species_states' list")
+        run_id = str(payload.get("run_id", "plan"))
+        result = self._pipeline.plan_release(raw_states, run_id=run_id)
         return (200, result)
 
 

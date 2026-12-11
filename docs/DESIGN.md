@@ -54,3 +54,11 @@ Clean architectural seams are preserved for future milestones without altering P
 - `SpeciesQuerySpec` can accept greenhouse humidity modifiers without changing canonical key sharding.
 - `BonsaiCkptDbService` already emits atomic JSON mirrors (`os.fsync` + `os.replace`) that can feed an external snapshot replicator in Phase 2.
 - `SubstrateMixCandidate.granule_mm` and `lot_seq` provide the exact identifiers required for future sieve-mesh wear calibration models.
+
+## 5. Recovery, Species Session Isolation, and Release Evidence (`soil_release_control`)
+
+The incident recovery layer adds three invariants on top of the Phase-1 engine without changing its six-mode parity semantics:
+
+1. **Per-species gradient books.** `RootRankAccumService` hosts the legacy root session plus named sessions keyed by `species_group`; each owns weights, cosine step, and canonical staged buffer. `BonsaiRankPipeline.recommend_batch` routes concrete species to their own session seeded from `species_weight_state`, so interleaved multi-species ingestion is equivalent to independent standalone full batches. Rollback rewinds named sessions from the ledger's per-species state.
+2. **Reassemble-then-commit recovery.** Chunk intake is a pure, parallel, checkpointed phase (`ThreadPoolExecutor` over the stateless slicer); the authoritative evaluation per species is a single existing-interface `recommend_batch` call over the canonically reassembled set with deterministic key `recovery:<run_id>:<species>`. Idempotent receipts make crash/resume replay return the original result; the coordinator independently compares digest, score sum, Top-K SKUs, and weights against the six-mode `full` reference before any publication.
+3. **Gate-first release with evidence.** The dust guard lives in `recommend_batch` (raise before mutation) and is mirrored by the coordinator's `DUST_HELD` path; board publication is append-only with a current pointer and a unique `batch_key` backstop. `ReleasePolicyService` is a pure ordered rule table whose traces and sha256 evidence digest are persisted per decision, giving a reproducible answer to the publish-now-versus-wait trade-off and an ordered publish sequence.

@@ -45,9 +45,20 @@ Batch ingestion from multiple nursery quarries arrives in unpredictable chunk si
 - Replay retraction, rollback fencing, downstream state reset, idempotency replay, and conflict faults deterministically.
 - Measure throughput, P95 batch latency, and `tracemalloc` peak memory footprint under configurable workload sizes.
 
+### 2.8 Interrupted Recovery, Species-Isolated Release Policy, and Evidence (`soil_release_control`)
+- Accept a recovery manifest of arbitrary chunks (`chunk_id`, candidate list, optional `declared_species`) plus per-species `SpeciesQuerySpec` mapping, shared `species_logits`, and per-species `release_inputs` (`days_to_repot`, `expected_lot_count`, `arrived_lot_count`).
+- Intake chunks concurrently through the stateless `SubstrateSliceService`; persist `(run_id, chunk_id)` digest checkpoints in `recovery_chunk_checkpoints` so a restarted run reports resumed chunks.
+- Route every record by its own `species_group`; records found inside a differently-declared chunk produce a `ContaminationEvent` with canonical keys and are evaluated only under their true species.
+- Maintain independent `RootRankAccumService` sessions per `species_group` (weights and step index), seeded from `species_weight_state` when reopening a file ledger; a concrete-species `recommend_batch` call never shares gradient state with another species.
+- Reassemble and canonically deduplicate each species' complete set, then invoke the existing `recommend_batch` interface exactly once per species with deterministic key `recovery:<run_id>:<species>`; compare the returned `ranking_digest`, `score_sum_dec`, Top-K SKUs, and `weights_after` against the six-mode `full` reference initialized at genesis. A mismatch fails the species and forces `PARITY_HOLD`; the run status is `PARTIAL` and other species still complete.
+- Dust guard: when every canonical record of the queried species is rejected with `excess_crushed_fines` (`valid_count == 0`, dust keys equal the canonical input set), `recommend_batch` raises `AllDustBatchRejected` (HTTP 422) before mutating ledger head, fold, or weights; the recovery coordinator classifies the species `DUST_HELD` and a current `soil_published_boards` row is retained unchanged (`RETAIN_PUBLISHED`).
+- Release decision table (`ReleasePolicyService`) evaluates ordered rules `R0` calendar urgency, `R1` coverage, `R2` dust quality, `R3` parity, `R4` minimum viability, `R5` existing board; actions are `PUBLISH_FINAL`, `PUBLISH_PROVISIONAL`, `HOLD_WAIT`, `PARITY_HOLD`, `RETAIN_PUBLISHED`, `REJECT_DUST_BATCH`, `HOLD_NO_VIABLE`. Publish sequence is assigned by descending `priority_score = 100·pressure + 40·coverage + 20·quality + 10·viability + 10·final_bonus` with species name tie-break.
+- Persist each decision in `soil_release_decisions` (deterministic `decision_id` and sha256 `evidence_digest` over inputs and rule traces) and each publication as an append-only `soil_published_boards` version with `is_current` pointer, unique `batch_key` backstop, Top-K/weights/evidence JSON; optionally append JSONL evidence. Ledger rollback rewinds `species_weight_state` and the current board pointer to revisions at or before the target.
+- Enforce the 1000-item latency/peak-memory guard (`performance` config budgets) over both the original micro-batch benchmark and the full three-species recovery path; the CLI `bench --guard` exits non-zero on any violation.
+
 ## 3. HTTP and CLI Contracts
 
-- CLI entry point: `python3 -m bonsai_akadama_rank <demo|bench|fault-replay|serve>`
+- CLI entry point: `python3 -m bonsai_akadama_rank <demo|bench|fault-replay|recover|release-plan|serve>`
 - HTTP routes:
   - `GET /healthz`
   - `GET /routes`
@@ -56,6 +67,11 @@ Batch ingestion from multiple nursery quarries arrives in unpredictable chunk si
   - `POST /api/v1/soil/rollback`
   - `POST /api/v1/soil/parity`
   - `POST /api/v1/soil/retract`
+  - `POST /api/v1/soil/recover`
+  - `POST /api/v1/soil/release/plan`
+  - `GET /api/v1/soil/boards`
+  - `GET /api/v1/soil/release/decisions`
+- Error mapping additions: `AllDustBatchRejected` → HTTP 422 with `board_retained: true`; a recovery run with a failed species still returns HTTP 200 with `status: PARTIAL` and per-species error/parity evidence; malformed manifests return 400.
 
 ## 4. Planned Phase-2 Extensions
 
