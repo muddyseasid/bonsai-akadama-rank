@@ -1,0 +1,43 @@
+{
+  "slice": {
+    "default_shard_count": 4,
+    "default_min_granule_mm": 1.5,
+    "default_max_fines_pct": 8.0,
+    "default_top_k": 5
+  },
+  "normalization": {
+    "winsor_lower_quantile": 0.05,
+    "winsor_upper_quantile": 0.95,
+    "zero_variance_eps": "1e-12"
+  },
+  "ranking": {
+    "decimal_precision": 30,
+    "quantize_step": "0.000000000001",
+    "initial_weights": {
+      "w_air": 0.34,
+      "w_water": 0.26,
+      "w_ph": -0.18,
+      "w_cec": 0.14,
+      "w_granule": 0.12,
+      "bias": 0.05
+    }
+  },
+  "gradient": {
+    "base_lr": 0.06,
+    "min_lr": 0.005,
+    "cycle_steps": 16,
+    "max_grad_norm": 1.5,
+    "l2_reg": 0.001
+  },
+  "rot_risk": {
+    "max_compaction_drift": 0.35,
+    "min_air_porosity_pct": 14.0,
+    "quarantine_fines_ratio": 0.45,
+    "softmax_temperature": 1.0,
+    "quarantine_z_limit": 3.5
+  },
+  "http": {
+    "default_host": "127.0.0.1",
+    "default_port": 8000
+  }
+}

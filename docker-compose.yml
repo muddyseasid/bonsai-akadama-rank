@@ -1,0 +1,12 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "18594:8000"
+    environment:
+      PYTHONPATH: /app/src
+      PYTHONUNBUFFERED: "1"
+      BONSAI_DB_PATH: /tmp/bonsai_ledger.sqlite3
+    restart: unless-stopped
